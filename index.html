@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>کویرران</title>
+<meta name="claude:search" content="بازی رانندگی آزاد سه‌بعدی در کویر. بازیکن با دکمه‌های لمسی یا کیبورد ماشین می‌راند و از دروازه‌های نورانی رد می‌شود تا امتیاز بگیرد.">
+<style>
+html,body{height:100%;margin:0;overflow:hidden;background:#8fd3ff;font-family:Tahoma,sans-serif;user-select:none;-webkit-user-select:none}
+#game{position:fixed;top:0;left:0;transform-origin:0 0}
+canvas{display:block}
+#hud{position:fixed;top:0;left:0;right:0;padding:calc(10px + env(safe-area-inset-top,0px)) 12px 10px;text-align:center;color:#fff;background:#0007;font-size:16px}
+.pad{position:fixed;bottom:0;display:flex;gap:10px;padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px));direction:ltr}
+#steer{left:0}#pedal{right:0}
+button{width:70px;height:70px;border-radius:50%;border:2px solid #fff;background:#0006;color:#fff;font:18px Tahoma,sans-serif;touch-action:none}
+#pedal{align-items:flex-end;gap:16px}
+#pedal button{border-radius:12px;border:3px solid #ddd;color:#111;font-weight:bold;background:repeating-linear-gradient(#bbb 0 8px,#555 8px 13px);text-shadow:0 0 4px #fff,0 0 4px #fff}
+button[data-k=ArrowUp]{width:58px;height:122px}
+button[data-k=ArrowDown]{width:84px;height:76px}
+#pedal button[data-k=" "]{width:72px;height:110px;background:none;border:0;padding:0}
+#pedal button:active{transform:translateY(5px);filter:brightness(.7)}
+button[data-k=" "] svg{width:100%;height:100%;pointer-events:none}
+button[data-k=" "]:active .lever{transform:rotate(-28deg)}
+.lever{transform-origin:36px 92px}
+</style>
+</head>
+<body>
+<div id="game">
+<div id="hud">از دروازه‌ی زرد رد شو</div>
+<div class="pad" id="steer"><button data-k="ArrowLeft" aria-label="چپ">◀</button><button data-k="ArrowRight" aria-label="راست">▶</button></div>
+<div class="pad" id="pedal"><button data-k=" " aria-label="ترمز دستی"><svg viewBox="0 0 72 110"><g class="lever"><path d="M36 92L48 28" stroke="#ddd" stroke-width="9"/><path d="M45 46L52 10" stroke="#c62828" stroke-width="17" stroke-linecap="round"/><circle cx="53" cy="5" r="5" fill="#eee"/></g><path d="M10 106Q36 70 62 106Z" fill="#222" stroke="#ddd" stroke-width="3"/></svg></button><button data-k="ArrowDown">ترمز</button><button data-k="ArrowUp">گاز</button></div>
+</div>
+<script>onerror = (m) => { document.getElementById('hud').textContent = 'خطا: ' + m; };</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>window.THREE || document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"><\/script>');</script>
+<script>
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x8fd3ff);
+scene.fog = new THREE.Fog(0x8fd3ff, 80, 320);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 500);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const game = document.getElementById('game');
+game.prepend(renderer.domElement);
+function resize() {
+  const tall = innerHeight > innerWidth;                        // گوشی عمودی: بازی را بچرخان
+  const W = tall ? innerHeight : innerWidth, H = tall ? innerWidth : innerHeight;
+  game.style.width = W + 'px'; game.style.height = H + 'px';
+  game.style.transform = tall ? 'translateX(' + innerWidth + 'px) rotate(90deg)' : 'translateZ(0)';
+  renderer.setSize(W, H);
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+scene.add(new THREE.HemisphereLight(0xffffff, 0x886644, 0.8));
+const sun = new THREE.DirectionalLight(0xfff0d0, 0.8);
+sun.castShadow = true;
+scene.add(sun, sun.target);
+renderer.shadowMap.enabled = true;
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+
+function box(w, h, d, color, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({ color }));
+  m.position.set(x, y, z); parent.add(m); return m;
+}
+const rand = () => Math.random() * 400 - 200;
+for (let i = 0; i < 24; i++) {                                  // کوه‌های دوردست
+  const h = 30 + Math.random() * 40, a = i / 24 * Math.PI * 2;
+  const m = new THREE.Mesh(new THREE.ConeGeometry(45, h, 6), new THREE.MeshLambertMaterial({ color: 0xa8785a }));
+  m.position.set(Math.cos(a) * 300, h / 2, Math.sin(a) * 300); scene.add(m);
+}
+box(600, 1, 600, 0xd9a45b, 0, -0.5, 0).receiveShadow = true;                        // زمین
+function shape(geo, color, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color, flatShading: true }));
+  m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m;
+}
+const rocks = [], cacti = [], palms = [];
+function cactus(x, z) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+  const part = (r, h, px, py) => {                             // ساقه‌ی گرد با سر گنبدی
+    shape(new THREE.CylinderGeometry(r, r, h, 10), 0x3f8f4f, px, py, 0, g);
+    shape(new THREE.SphereGeometry(r, 10, 6), 0x3f8f4f, px, py + h / 2, 0, g);
+  };
+  part(0.65, 5, 0, 2.5);
+  for (const s of [-1, 1]) {
+    const y = 2.6 + s * 0.6;
+    shape(new THREE.CylinderGeometry(0.35, 0.35, 1.4, 8), 0x3f8f4f, s * 1, y, 0, g).rotation.z = Math.PI / 2;
+    part(0.38, 1.8, s * 1.7, y + 0.9);
+  }
+  shape(new THREE.SphereGeometry(0.3, 8, 6), 0xff5fa2, 0, 5.7, 0, g); // گل
+  cacti.push({ g, broken: false });
+}
+for (let i = 0; i < 220; i++) {                                 // نخل، کاکتوس و صخره
+  let x = rand(), z = rand();
+  if (Math.hypot(x, z) < 15) x += 30;                           // جلوی نقطه‌ی شروع خالی باشد
+  if (i % 3 === 0) {
+    const r = 1 + Math.random() * 2.5;
+    shape(new THREE.DodecahedronGeometry(r), 0xa4633a, x, 1, z);
+    rocks.push({ x, z, r: r + 1.3 });
+  } else if (i % 3 === 1) cactus(x, z);
+  else {
+    const strong = i % 2 === 0;                                 // درخت کلفت = قوی، نازک = شکستنی
+    const g = new THREE.Group(); g.position.set(x, 0, z); scene.add(g);
+    shape(new THREE.CylinderGeometry(strong ? 0.7 : 0.2, strong ? 1 : 0.3, 8, 7), strong ? 0x6b4226 : 0xc79a63, 0, 4, 0, g);
+    for (let j = 0; j < 6; j++) {
+      const leaf = new THREE.Group(); leaf.position.set(0, 8, 0); leaf.rotation.y = j * Math.PI / 3; g.add(leaf);
+      box(3.5, 0.15, 0.9, strong ? 0x1f7a3d : 0x8bc34a, 1.6, -0.4, 0, leaf).rotation.z = -0.3;
+    }
+    palms.push({ g, strong, broken: false });
+  }
+}
+for (const [w, d, x, z] of [[12, 320, -90, 0], [12, 320, 90, 0], [190, 12, 0, -160], [190, 12, 0, 160]]) {
+  box(w, 0.1, d, 0x444a52, x, 0.02, z).receiveShadow = true;      // جاده‌ی دور نقشه
+  box(w > d ? w - 14 : 0.4, 0.12, w > d ? 0.4 : d - 14, 0xffe27a, x, 0.03, z);
+}
+shape(new THREE.CylinderGeometry(28, 28, 0.2, 32), 0x2bb5c9, 30, 0.05, 60); // برکه
+for (let i = 0; i < 25; i++) {                                  // ابرها
+  const cloud = shape(new THREE.SphereGeometry(8, 8, 6), 0xffffff, rand(), 70 + Math.random() * 30, rand());
+  cloud.scale.set(2, 0.5, 1); cloud.castShadow = false;
+}
+const car = new THREE.Group(); scene.add(car);
+
+const gate = new THREE.Group(); scene.add(gate);
+const glow = (geo, color, y) => {
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, fog: false }));
+  m.position.y = y; gate.add(m); return m;
+};
+glow(new THREE.TorusGeometry(6.5, 0.45, 10, 48, Math.PI), 0xff2d95, 0);  // طاق نورانی
+glow(new THREE.TorusGeometry(5.6, 0.2, 8, 48, Math.PI), 0x3df5ff, 0);
+for (const x of [-6.5, 6.5]) glow(new THREE.CylinderGeometry(0.9, 1.1, 0.8, 16), 0xffdd00, 0.4).position.x = x;
+const gem = glow(new THREE.OctahedronGeometry(1.1), 0xffdd00, 9);
+const beam = glow(new THREE.CylinderGeometry(0.6, 0.6, 60, 12, 1, true), 0xfff2a0, 40);
+beam.material.transparent = true; beam.material.opacity = 0.35;
+function placeGate() { gate.position.set(rand() * 0.7, 0, rand() * 0.7); }
+gate.children.forEach(m => m.material.fog = false);  // دروازه از دور دیده شود
+placeGate();
+
+const keys = {};
+addEventListener('keydown', e => keys[e.key] = true);
+addEventListener('keyup', e => keys[e.key] = false);
+document.querySelectorAll('button').forEach(b => {
+  const set = v => e => { e.preventDefault(); keys[b.dataset.k] = v; };
+  b.onpointerdown = set(true);
+  b.onpointerup = b.onpointercancel = b.onpointerleave = set(false);
+});
+
+// ماشین‌ها: اسم، رنگ، حداکثر سرعت، شتاب
+const CARS = [
+  ['قورباغه', 0x8d6e63, 22, 12],
+  ['تیزپا', 0xeeeeee, 32, 18],
+  ['اژدر', 0xe53935, 45, 25],
+  ['صاعقه', 0xffb300, 60, 34],
+  ['شهاب', 0x7c4dff, 80, 46]
+];
+// هندلینگ هر سطح: [فرمان، چسبندگی]
+const HANDLING = [[1.3, 2.5], [1.8, 6], [2.1, 4], [2.4, 6.5], [2.7, 8]];
+let level = 0, message = 'هدف: به شهاب برس', hold = 0, start = performance.now();
+let stage = 1, timeLeft = 240;
+try { stage = Number(localStorage.getItem('stage')) || 1; } catch (e) {}
+function saveBest() { try { localStorage.setItem('stage', stage); } catch (e) {} }
+function newRound() {                                          // هر مرحله ۲۰ ثانیه وقت کمتر
+  level = hold = damage = 0;
+  timeLeft = Math.max(90, 260 - stage * 20);
+  setCar();
+}
+timeLeft = Math.max(90, 260 - stage * 20);
+// نیم‌رخ بدنه و شیشه‌ی هر سطح: نقطه‌ها [طول، ارتفاع]
+const SHAPES = [
+  [1.9, [[-1.5,.5],[1.5,.5],[1.6,1.1],[1,1.5],[-1.3,1.5],[-1.6,1]], [[-1.2,1.5],[-.8,2.3],[.4,2.3],[.9,1.5]]],
+  [2.0, [[-1.8,.5],[1.8,.5],[1.9,1],[.9,1.35],[-1.8,1.4]], [[-1.7,1.4],[-1.4,2.1],[.3,2.1],[1,1.35]]],
+  [2.1, [[-2.2,.5],[2.2,.5],[2.3,.85],[.9,1.25],[-2.2,1.35]], [[-1.5,1.3],[-.7,1.9],[.3,1.85],[1,1.22]]],
+  [2.3, [[-2.3,.4],[2.4,.4],[2.4,.6],[.8,1.1],[-2.3,1.25]], [[-1.4,1.18],[-.4,1.65],[.3,1.55],[1.2,1]]],
+  [2.5, [[-2.5,.4],[2.5,.4],[2.6,.75],[1.6,1.15],[-2.4,1.3]], [[-1.3,1.23],[-.5,1.75],[.5,1.7],[1.4,1.14]]]
+];
+const shiny = (color) => new THREE.MeshStandardMaterial(color === 0x111111 ? { color, roughness: 0.9 } : { color, metalness: 0.6, roughness: 0.22 });
+function side(points, width, color) {
+  const shape = new THREE.Shape(points.map(p => new THREE.Vector2(p[0], p[1])));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: width - 0.3, bevelSize: 0.12, bevelThickness: 0.15, bevelSegments: 3 });
+  const m = new THREE.Mesh(geo, shiny(color));
+  m.rotation.y = -Math.PI / 2; m.position.x = (width - 0.3) / 2;
+  m.castShadow = true; car.add(m);
+}
+let wheels = [];
+function wheel(x, z) {
+  const group = new THREE.Group();
+  group.position.set(x, 0.5, z); group.rotation.order = 'YXZ';
+  for (const [r, w, color] of [[0.5, 0.45, 0x111111], [0.3, 0.47, 0x555555]]) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 20), shiny(color));
+    m.rotation.z = Math.PI / 2; m.castShadow = true; group.add(m);
+  }
+  for (let i = 0; i < 3; i++)                                  // پره‌های رینگ
+    box(0.5, 0.56, 0.07, 0xdddddd, 0, 0, 0, group).rotation.x = i * Math.PI / 3;
+  for (let i = 0; i < 16; i++) {                               // آج لاستیک
+    const a = i / 16 * Math.PI * 2;
+    box(0.5, 0.06, 0.1, 0x333333, 0, Math.sin(a) * 0.5, Math.cos(a) * 0.5, group).rotation.x = -a;
+  }
+  car.add(group); wheels.push({ group, front: z > 0 });
+}
+function setCar() {
+  car.clear(); wheels = [];
+  const [w, lower, glass] = SHAPES[level];
+  side(lower, w, CARS[level][1]);
+  side(glass, w - 0.4, 0x1b2a3a);
+  const end = lower[1][0];
+  for (const x of [-w / 2, w / 2]) for (const z of [-end * 0.65, end * 0.65]) wheel(x, z);
+  for (const x of [-w / 3, w / 3]) {
+    box(0.4, 0.2, 0.1, 0xfff6c0, x, 0.8, end + 0.15, car);     // چراغ جلو
+    box(0.5, 0.18, 0.1, 0xff1111, x, 1, lower[0][0] - 0.15, car); // چراغ عقب
+  }
+  box(w * 0.5, 0.22, 0.08, 0x111111, 0, 0.62, end + 0.2, car);  // جلوپنجره
+  box(0.7, 0.2, 0.08, 0xffffff, 0, 0.75, lower[0][0] - 0.17, car); // پلاک
+  for (const x of [-w / 2, w / 2]) {
+    box(0.35, 0.2, 0.25, CARS[level][1], x * 1.08, 1.45, 0.8, car); // آینه
+    box(0.12, 0.15, end * 1.2, 0x111111, x, 0.5, 0, car);          // رکاب
+    box(0.15, 0.15, 0.3, 0xaaaaaa, x * 0.5, 0.45, -end - 0.1, car); // اگزوز
+  }
+  if (level > 1) {                                              // بال عقب
+    box(w, 0.1, 0.5, 0x111111, 0, 1.75, -end + 0.3, car);
+    for (const x of [-w / 3, w / 3]) box(0.1, 0.45, 0.2, 0x111111, x, 1.5, -end + 0.3, car);
+  }
+}
+function changeCar() {
+  if (level === CARS.length - 1) {                             // هدف: سه دروازه با شهاب
+    hold++; message = '🏆 ' + hold + ' از ۳';
+    if (hold === 3) {
+      stage++; saveBest(); newRound();
+      message = '🎉 مرحله ' + stage + ' باز شد!';
+    }
+    return;
+  }
+  const step = level === 0 || Math.random() < Math.max(0.5, 0.7 - stage * 0.05) ? 1 : -1;   // شانس ارتقا بیشتر
+  level += step; setCar();
+  message = step > 0 ? '⬆ ارتقا!' : '⬇ بدتر شد!';
+}
+setCar();
+
+car.rotation.order = 'YXZ';
+let damage = 0, drift = 0, mark = 0;
+const marks = Array.from({ length: 300 }, () => box(0.4, 0.02, 1, 0x3a2a1a, 0, -5, 0)); // رد لاستیک
+const smoke = [0, 1, 2].map(() => shape(new THREE.SphereGeometry(0.5, 8, 6), 0x555555, 0, -9, 0));
+function hurt(amount) {
+  damage += amount; message = '💥 برخورد!';
+  if (damage >= 100) {                                          // خراب شد: تعمیر و یک پله تنزل
+    damage = 0; speed = vx = vz = 0; hold = 0;
+    level = Math.max(0, level - 1); setCar();
+    message = '🔧 ماشین داغون شد!';
+  }
+}
+let steer = 0, vx = 0, vz = 0;
+let speed = 0, angle = 0, score = 0, last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  if (keys.ArrowUp) speed += CARS[level][3] * dt;
+  if (keys.ArrowDown) speed -= 35 * dt;
+  speed *= 1 - 0.5 * dt;
+  speed = Math.max(-12, Math.min(CARS[level][2], speed));       // حداکثر سرعت
+  const turn = (keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0);
+  steer += (turn - steer) * Math.min(1, 6 * dt);               // فرمان نرم
+  const yaw = steer * HANDLING[level][0] * Math.max(-1, Math.min(1, speed / 12)) / (1 + Math.abs(speed) / 60);
+  angle += yaw * dt * (keys[' '] ? 1.6 : 1);
+  car.rotation.y = angle;
+  car.rotation.z = yaw * speed * 0.0025;                        // خم شدن بدنه در پیچ
+  const push = (keys.ArrowUp ? -0.03 : 0) + (keys.ArrowDown && speed > 1 ? 0.05 : 0);
+  car.rotation.x += (push - car.rotation.x) * Math.min(1, 8 * dt);
+  for (const wh of wheels) {
+    wh.group.rotation.x += speed * dt * 2;
+    wh.group.rotation.y = wh.front ? steer * 0.45 : 0;
+  }
+  const fx = Math.sin(angle), fz = Math.cos(angle);
+  if (keys[' ']) speed *= 1 - 0.6 * dt;                         // ترمز دستی
+  const grip = Math.min(1, (keys[' '] ? 0.6 : keys.ArrowDown ? 2 : HANDLING[level][1]) * dt);
+  vx += (fx * speed - vx) * grip;
+  vz += (fz * speed - vz) * grip;
+  car.position.x = Math.max(-250, Math.min(250, car.position.x + vx * dt));
+  car.position.z = Math.max(-250, Math.min(250, car.position.z + vz * dt));
+  for (const r of rocks) {
+    const dx = car.position.x - r.x, dz = car.position.z - r.z, d = Math.hypot(dx, dz);
+    if (d < r.r) {
+      if (Math.abs(speed) > 4) hurt(Math.abs(speed) * 0.4);     // تندتر = آسیب بیشتر
+      car.position.x = r.x + dx / d * r.r;
+      car.position.z = r.z + dz / d * r.r;
+      speed *= -0.25; vx = fx * speed; vz = fz * speed;
+    }
+  }
+  if (Math.abs(vx * fz - vz * fx) > 6) {                        // در حال دریفت
+    drift += dt * 50;
+    for (const s of [-1, 1]) {
+      const m = marks[mark++ % marks.length];
+      m.position.set(car.position.x - fx * 1.4 + fz * s, 0.1, car.position.z - fz * 1.4 - fx * s);
+      m.rotation.y = Math.atan2(vx, vz);
+    }
+  }
+  for (const p of palms) {
+    const dx = car.position.x - p.g.position.x, dz = car.position.z - p.g.position.z, d = Math.hypot(dx, dz);
+    const min = p.strong ? 2.4 : 1.8;
+    if (!p.broken && d < min) {
+      if (p.strong) {
+        if (Math.abs(speed) > 4) hurt(Math.abs(speed) * 0.3);
+        car.position.x = p.g.position.x + dx / d * min;
+        car.position.z = p.g.position.z + dz / d * min;
+        speed *= -0.25; vx = fx * speed; vz = fz * speed;
+      } else { p.broken = true; speed *= 0.8; hurt(3); }
+    }
+    if (p.broken && p.g.rotation.x < 1.5) p.g.rotation.x += dt * 3;
+  }
+  for (const k of cacti) {
+    if (!k.broken && car.position.distanceTo(k.g.position) < 2.2) {
+      k.broken = true; speed *= 0.85; hurt(2);
+    }
+    if (k.broken && k.g.rotation.x < 1.5) k.g.rotation.x += dt * 4; // افتادن کاکتوس
+  }
+  smoke.forEach((s, i) => {                                     // دود بعد از ۵۰٪ آسیب
+    const t = (now / 700 + i / 3) % 1;
+    s.visible = damage >= 50;
+    s.position.set(car.position.x + fx * 1.5, 1.5 + t * 3, car.position.z + fz * 1.5);
+    s.scale.setScalar(0.4 + t);
+  });
+  camAngle += (angle - camAngle) * Math.min(1, 4 * dt);          // دوربین نرم
+  camera.position.set(car.position.x - Math.sin(camAngle) * 9, 4.2, car.position.z - Math.cos(camAngle) * 9);
+  sun.position.set(car.position.x + 15, 30, car.position.z + 10);
+  sun.target.position.copy(car.position);
+  camera.lookAt(car.position.x, 2, car.position.z);
+  if (car.position.distanceTo(gate.position) < 6) { score++; changeCar(); placeGate(); }
+  const dist = Math.round(car.position.distanceTo(gate.position));
+  document.getElementById('hud').textContent =
+    'مرحله ' + stage + ' | ⏱ ' + Math.ceil(timeLeft) + ' | دریفت: ' + Math.round(drift) + ' | آسیب: ' + Math.round(damage) + '٪ | ' + CARS[level][0] + ' ' + message + ' | امتیاز: ' + score + ' | سرعت: ' + Math.round(Math.abs(speed) * 4) + ' | دروازه: ' + dist + ' متر';
+  gem.rotation.y += dt * 2;
+  effects(dt, fx, fz);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+// ──── کیفیت: نور، بافت، آسمان، گردوغبار و صدا ────
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40 });
+sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.bias = -0.0005;
+
+function grain(base, repeat) {                                  // بافت دانه‌دانه
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+  const g = cv.getContext('2d');
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,.1)' : 'rgba(255,255,255,.12)';
+    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const t = new THREE.CanvasTexture(cv);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(...repeat);
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+scene.traverse(o => {
+  const p = o.geometry && o.geometry.parameters;
+  if (!p || !p.width) return;
+  const road = o.material.color.getHex() === 0x444a52;
+  if (p.width !== 600 && !road) return;
+  o.material.map = road ? grain('#ffffff', [p.width / 12, p.depth / 12]) : grain('#ffffff', [60, 60]);
+  o.receiveShadow = true;
+});
+
+const sky = new THREE.Mesh(new THREE.SphereGeometry(440, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  vertexShader: 'varying float h; void main(){ h = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'varying float h; void main(){ gl_FragColor = vec4(mix(vec3(1.0,0.78,0.55), vec3(0.18,0.45,0.85), smoothstep(0.0,0.45,h)), 1.0); }'
+}));
+sky.renderOrder = -1;
+const envScene = new THREE.Scene();
+envScene.add(sky.clone());
+scene.add(sky);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(envScene, 0, 0.1, 500).texture; // بازتاب روی بدنه
+scene.fog.color.setHex(0xe8c09a);
+
+const dust = Array.from({ length: 60 }, () => {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.5, 6, 5), new THREE.MeshBasicMaterial({ color: 0xe6c28c, transparent: true, depthWrite: false }));
+  m.userData.life = 0; m.visible = false; scene.add(m); return m;
+});
+let next = 0, wait = 0, audio, engine, volume, muted = false;
+addEventListener('pointerdown', () => {                         // صدای موتور با اولین لمس
+  i
